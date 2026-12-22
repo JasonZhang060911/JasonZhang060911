@@ -108,8 +108,10 @@ def cast(when):
 
 
 # ---------- drawing ----------
-W, H, N, TOTAL = 960, 372, 9, 14.0
-ROW0, PITCH, GUTTER, CODE, NOTE = 44, 35, 46, 84, 412       # code rows
+W, H, N, TOTAL = 960, 372, 9, 12.0
+ROW0, PITCH, GUTTER, CODE, NOTE = 44, 35, 46, 84, 420       # code rows
+CHAR = 11.4                                                 # width of one code character, on any font
+HALF_CYCLE = 9.0                                            # seconds between one change and the next
 HEX_X, HEX_W = 340, 168                                     # where the hexagram is written
 rng = random.Random(24)
 
@@ -166,6 +168,25 @@ def animate(attr, frames, extra=""):
     frames.append((TOTAL, frames[-1][1]))
     return (f'<animate attributeName="{attr}" dur="{TOTAL}s" {extra}keyTimes="{";".join(f"{t/TOTAL:.4f}" for t, _ in frames)}" '
             f'values="{";".join(str(v) for _, v in frames)}"/>')
+
+def breathe(before, after, row):
+    """Forever after: digits fold back into lines, one line changes, lines unfold into digits.
+
+    before and after are (digit, small line) for the cast hexagram and the changed one.
+    """
+    wait, frames, here, there = row*.13, [], after, before
+    def move(t, dur, a, b):
+        steps = 16 if a is not b else 1
+        frames.extend((t + dur*k/steps, outline(tween(a, b, glide(k/steps)) if 0 < k < steps else (a, b)[k > 0])) for k in range(steps + 1))
+    for t in (0, HALF_CYCLE):
+        move(t + 1.2 + wait, 1.3, here[0], here[1])
+        move(t + 4.1, .9, here[1], there[1])
+        move(t + 6.0 + wait, 1.3, there[1], there[0])
+        here, there = there, here
+    loop = 2*HALF_CYCLE
+    frames = [(0, frames[0][1])] + frames + [(loop, frames[-1][1])]
+    return (f'<animate attributeName="d" begin="{TOTAL}s" dur="{loop}s" repeatCount="indefinite" '
+            f'keyTimes="{";".join(f"{t/loop:.4f}" for t, _ in frames)}" values="{";".join(v for _, v in frames)}"/>')
 
 def fade(body, at, dur=.7, moving=True):
     return f'<g>{animate("opacity", [(at, 0), (at + dur, 1)]) if moving else ""}{body}</g>'
@@ -242,6 +263,10 @@ def draw(r, ink, glyphs, moving):
             (brush(HEX_X+gap, x2, y), (half_ring(GUTTER, y, 1), [2.6]*N), one)]
         if bit == "1" and flips:                             # one line has to open into a ring
             parts = [(parts[0][0], one, (half_ring(GUTTER, y, s), [2.6]*N)) for s in (-1, 1)]
+        thin = [4.6]*N                                       # the same line again, small enough for the margin
+        whole = [(lerp_line(GUTTER-15, y, GUTTER+15, y), thin)]
+        halved = [(lerp_line(GUTTER-15, y, GUTTER-4, y), thin), (lerp_line(GUTTER+4, y, GUTTER+15, y), thin)]
+        joined = [(lerp_line(GUTTER-15, y, GUTTER+1, y), thin), (lerp_line(GUTTER-1, y, GUTTER+15, y), thin)]
         for j, (ink_line, digit, flipped) in enumerate(parts):
             final, frames = digit, []
             t0, d = start + (j*.26 if bit == "0" else 0), .56 if bit == "1" else .3
@@ -253,7 +278,13 @@ def draw(r, ink, glyphs, moving):
             if flips:
                 frames += [(run_at + .8*k/18, outline(tween(digit, flipped, glide(k/18)))) for k in range(19)]
                 final = flipped
-            anim = (animate("d", frames) + animate("opacity", [(t0, 0), (t0 + .01, 1)])) if moving else ""
+            anim = ""
+            if moving:
+                small = halved[j] if bit == "0" else (joined[j] if flips else whole[j])
+                small_after = small if not flips else (joined[j] if bit == "0" else halved[j])
+                same = (digit, small)
+                anim = (animate("d", frames) + animate("opacity", [(t0, 0), (t0 + .01, 1)])
+                        + breathe(same, (flipped, small_after) if flips else same, row))
             out.append(f'<path d="{outline(final)}">{anim}</path>')
         if flips and moving:                                 # the old mark for a line about to change
             mx = x2 + 26
@@ -270,11 +301,11 @@ def draw(r, ink, glyphs, moving):
     for i, (text, note) in enumerate(code):
         y, t = ROW0 + i*PITCH, row_time[i]
         chars = len(text.replace("&lt;", "<"))
-        body = f'<text x="{CODE}" y="{y+7}" xml:space="preserve">{text}</text>'
+        body = f'<text x="{CODE}" y="{y+7}" xml:space="preserve" textLength="{chars*CHAR:.1f}" lengthAdjust="spacingAndGlyphs">{text}</text>'
         if note:
             body += f'<g opacity=".6"><text x="{NOTE}" y="{y+7}">#</text>{glyphs.across(note, NOTE+22, y-11, 20)}</g>'
         if moving:
-            steps = [(t, 0), (t + .7, 12.2*chars + 8), (t + 1.05, 600)]
+            steps = [(t, 0), (t + .7, CHAR*chars + 8), (t + 1.05, 600)]
             out.append(f'<clipPath id="c{i}"><rect x="{CODE-4}" y="{y-18}" width="600" height="36">{animate("width", steps)}</rect></clipPath>')
             body = f'<g clip-path="url(#c{i})">{body}</g>'
         out.append(body)
