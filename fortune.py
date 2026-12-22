@@ -14,6 +14,7 @@ The reading compares the two trigrams' elements (wuxing), then adds what the
 changing line itself says: good fortune lifts it one step, misfortune drops it two.
 Needs: pip install lunar_python   (tzdata on Windows; fonttools only if you change the Chinese text)
 """
+import hashlib
 import json
 import math
 import random
@@ -27,7 +28,17 @@ BIRTH_NUMBER = 43                 # year branch + lunar month + lunar day + hour
 INK = {"dark": "#ece8df", "light": "#1b1a18"}
 TIMEZONE = "America/Toronto"
 FONT = "C:/Windows/Fonts/NotoSerifSC-VF.ttf"
+LATIN_FONTS = {"m": "C:/Windows/Fonts/CascadiaMono.ttf", "s": "C:/Windows/Fonts/NotoSansSC-VF.ttf"}   # code, English
 # ------------------
+
+# README.md is written from this on every run
+README = """<picture>
+  <source media="(prefers-color-scheme: dark) and (prefers-reduced-motion: reduce)" srcset="{dark-still}">
+  <source media="(prefers-reduced-motion: reduce)" srcset="{light-still}">
+  <source media="(prefers-color-scheme: dark)" srcset="{dark}">
+  <img alt="Today's hexagram, written in ink, then turned into the six lines of code that read it" src="{light}" width="100%">
+</picture>
+"""
 
 HERE = Path(__file__).parent
 # number: name, bits from the bottom line up, image, element
@@ -110,7 +121,7 @@ def cast(when):
 # ---------- drawing ----------
 W, H, N, TOTAL = 960, 372, 9, 12.0
 ROW0, PITCH, GUTTER, CODE, NOTE = 44, 35, 46, 84, 420       # code rows
-CHAR = 11.4                                                 # width of one code character, on any font
+CHAR, CODE_SIZE = 11.4, 19.4                                # width of one code character, and its size
 HALF_CYCLE = 9.0                                            # seconds between one change and the next
 HEX_X, HEX_W = 340, 168                                     # where the hexagram is written
 rng = random.Random(24)
@@ -197,7 +208,39 @@ class Glyphs:
     def __init__(self):
         self.file = HERE / "data" / "glyphs.json"
         self.known = json.loads(self.file.read_text("utf-8")) if self.file.exists() else {}
-        self.used = set()
+        self.latin_file = HERE / "data" / "latin.json"
+        self.latin = json.loads(self.latin_file.read_text("utf-8")) if self.latin_file.exists() else self.learn_latin()
+        self.used, self.used_latin = set(), set()
+
+    def learn_latin(self):
+        """Width and outline of every printable ASCII character, in 1000 units, on the baseline."""
+        from fontTools.pens.svgPathPen import SVGPathPen
+        from fontTools.pens.transformPen import TransformPen
+        from fontTools.ttLib import TTFont
+        faces = {}
+        for face, file in LATIN_FONTS.items():
+            font = TTFont(file)
+            glyphs, cmap, k = font.getGlyphSet(location={"wght": 400}), font.getBestCmap(), 1000 / font["head"].unitsPerEm
+            faces[face] = {}
+            for code in range(32, 127):
+                pen, glyph = SVGPathPen(glyphs, ntos=lambda n: f"{n:.0f}"), glyphs[cmap[code]]
+                glyph.draw(TransformPen(pen, (k, 0, 0, -k, 0, 0)))
+                faces[face][chr(code)] = [round(glyph.width*k, 1), pen.getCommands()]
+        self.latin_file.write_text(json.dumps(faces, sort_keys=True), "utf-8")
+        return faces
+
+    def width(self, face, text, size):
+        return sum(self.latin[face][c][0] for c in text) * size / 1000
+
+    def text(self, face, text, x, y, size, step=None):
+        """Latin text on the baseline y. step forces one width per character."""
+        out = []
+        for c in text:
+            if c != " ":
+                self.used_latin.add((face, c))
+                out.append(f'<use href="#{face}{ord(c):x}" transform="translate({x:.1f} {y}) scale({size/1000:.4f})"/>')
+            x += step or self.latin[face][c][0] * size / 1000
+        return "".join(out)
 
     def learn(self, chars):
         new = sorted(set(chars) - set(self.known) - set(" \u3000"))
@@ -226,11 +269,12 @@ class Glyphs:
         return "".join(self.put(c, x, y + i*size*step, size) for i, c in enumerate(text) if c.strip())
 
     def defs(self):
-        return "<defs>" + "".join(f'<path id="g{ord(c):x}" d="{self.known[c]}"/>' for c in sorted(self.used)) + "</defs>"
+        return "<defs>" + "".join(f'<path id="g{ord(c):x}" d="{self.known[c]}"/>' for c in sorted(self.used)) + "".join(
+            f'<path id="{f}{ord(c):x}" d="{self.latin[f][c][1]}"/>' for f, c in sorted(self.used_latin)) + "</defs>"
 
 
 def draw(r, ink, glyphs, moving):
-    glyphs.used = set()
+    glyphs.used, glyphs.used_latin = set(), set()
     out, code_at = [], 6.7
     row_time = [code_at + i*.55 for i in range(6)]
     run_at = row_time[3] + .7                               # when the changing line flips
@@ -296,14 +340,14 @@ def draw(r, ink, glyphs, moving):
     lower, upper = r["bits"][:3], r["bits"][3:]
     shift = 6 - r["line"]
     code = [(f"day  = 0b{upper}", f"{r['day'][0]}　{r['day'][2]}"), (f"me   = 0b{lower}", f"{r['me'][0]}　{r['me'][2]}"),
-            ("gua  = me &lt;&lt; 3 | day", r["name"]), (f"gua ^= 1 &lt;&lt; {shift}", f"{r['text'][:2]}動　之{r['after_name']}"),
+            ("gua  = me << 3 | day", r["name"]), (f"gua ^= 1 << {shift}", f"{r['text'][:2]}動　之{r['after_name']}"),
             ("luck = wuxing(me, day, gua)", r["why"]), ("print(luck)", "")]
     for i, (text, note) in enumerate(code):
         y, t = ROW0 + i*PITCH, row_time[i]
-        chars = len(text.replace("&lt;", "<"))
-        body = f'<text x="{CODE}" y="{y+7}" xml:space="preserve" textLength="{chars*CHAR:.1f}" lengthAdjust="spacingAndGlyphs">{text}</text>'
+        chars = len(text)
+        body = glyphs.text("m", text, CODE, y+7, CODE_SIZE, CHAR)
         if note:
-            body += f'<g opacity=".6"><text x="{NOTE}" y="{y+7}">#</text>{glyphs.across(note, NOTE+22, y-11, 20)}</g>'
+            body += f'<g opacity=".6">{glyphs.text("m", "#", NOTE, y+7, CODE_SIZE)}{glyphs.across(note, NOTE+22, y-11, 20)}</g>'
         if moving:
             steps = [(t, 0), (t + .7, CHAR*chars + 8), (t + 1.05, 600)]
             out.append(f'<clipPath id="c{i}"><rect x="{CODE-4}" y="{y-18}" width="600" height="36">{animate("width", steps)}</rect></clipPath>')
@@ -316,11 +360,11 @@ def draw(r, ink, glyphs, moving):
     out.append(fade(glyphs.across(r["luck"], GUTTER-7, 276, big), done, .3, moving))
     tx = GUTTER - 7 + len(r["luck"])*big*1.04 + 22
     out.append(fade(glyphs.across(r["zh"], tx, 277, 22), done + .35, .5, moving))
-    out.append(fade(f'<text class="s" x="{tx}" y="322" opacity=".7">{r["en"]}</text>', done + .75, .5, moving))
+    en_size = min(17, 17 * (W - tx - 40) / glyphs.width("s", r["en"], 17))
+    out.append(fade(f'<g opacity=".7">{glyphs.text("s", r["en"], tx, 322, en_size)}</g>', done + .75, .5, moving))
     label = f"{r['name']}，{r['luck']}。{r['zh']} {r['en']}"
     return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" role="img"><title>{label}</title>'
-            "<style>text{font:20px ui-monospace,SFMono-Regular,Consolas,'Liberation Mono',monospace;stroke:none}"
-            ".s{font:17px ui-sans-serif,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif}use{stroke:none}</style>"
+            "<style>use{stroke:none}</style>"
             f'{glyphs.defs()}<g fill="{ink}" stroke="{ink}" stroke-width=".7" stroke-linejoin="round" stroke-linecap="round">{old}{"".join(out)}</g></svg>')
 
 
@@ -341,10 +385,23 @@ def main():
     r = cast(when)
     glyphs = Glyphs()
     glyphs.learn(everything())
+    files = {}
     for theme, ink in INK.items():
         for suffix, moving in (("", True), ("-still", False)):
             rng = random.Random(when.toordinal())
-            (HERE / "assets" / f"today-{theme}{suffix}.svg").write_text(draw(r, ink, glyphs, moving), encoding="utf-8")
+            svg = draw(r, ink, glyphs, moving)
+            # the name changes with the picture, so no browser can show yesterday's
+            files[theme + suffix] = (f"today-{theme}{suffix}-{hashlib.sha256(svg.encode()).hexdigest()[:8]}.svg", svg)
+    assets = HERE / "assets"
+    assets.mkdir(exist_ok=True)
+    for old in assets.glob("today-*.svg"):
+        old.unlink()
+    for name, svg in files.values():
+        (assets / name).write_text(svg, encoding="utf-8", newline="\n")
+    page = README
+    for key, (name, _) in files.items():
+        page = page.replace("{" + key + "}", f"./assets/{name}")
+    (HERE / "README.md").write_text(page, encoding="utf-8", newline="\n")
     print(when, r["date"], r["term"], r["name"], r["bits"], "line", r["line"], "->", r["after_name"], r["luck"], r["why"], r["text"], r["zh"], r["en"])
 
 if __name__ == "__main__":
